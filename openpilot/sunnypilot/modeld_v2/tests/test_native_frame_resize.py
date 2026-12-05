@@ -57,7 +57,12 @@ def native_model_factory(tmp_path, monkeypatch, patch_modeld):
     return pickle.loads(Path(path).read_bytes())
   monkeypatch.setattr(modeld_module, 'load_model', load_model)
 
-  def create(*, chestnut=True, device_type='tizi', comma_hardware=True):
+  def create(*, chestnut=True, device_type='tizi', comma_hardware=True, light=False):
+    if light:
+      path = tmp_path / 'driving_test_tinygrad.pkl'
+      model = pickle.loads(path.read_bytes())
+      model['input_specs']['light_img'] = ((1, 6, 32, 32), 'uint8', 'CPU')
+      path.write_bytes(pickle.dumps(model))
     monkeypatch.setattr(modeld_module, 'COMMA_HARDWARE', comma_hardware)
     monkeypatch.setattr(modeld_module.HARDWARE, 'get_device_type', lambda: device_type)
     return modeld_module.ModelState(cam_w=1928, cam_h=1208, chestnut=chestnut)
@@ -68,7 +73,7 @@ def native_model_factory(tmp_path, monkeypatch, patch_modeld):
 
 class TestNativeFrameResize(OpenpilotTestCase):
   def test_resize_fuses_target_warp(self, native_model_factory):
-    state = native_model_factory()
+    state = native_model_factory(light=True)
     adapter = state.adapter
     self.assertIsNotNone(adapter.frame_resize)
     self.assertEqual(native_model_factory.fused_warps, ['big_driving_warp_1344x760_tinygrad.pkl'])
@@ -79,6 +84,7 @@ class TestNativeFrameResize(OpenpilotTestCase):
     transforms = {
       'img': np.array([[1, 2, 3], [4, 5, 6], [.01, .02, 1]], dtype=np.float32),
       'big_img': np.array([[7, 8, 9], [10, 11, 12], [.03, .04, 1]], dtype=np.float32),
+      'light': np.array([[2, 0, 3], [0, 2, 5], [.01, .02, 1]], dtype=np.float32),
     }
     original_transforms = {key: value.copy() for key, value in transforms.items()}
     sx, sy = 1344 / 1928, 760 / 1208
@@ -89,6 +95,8 @@ class TestNativeFrameResize(OpenpilotTestCase):
       self.assertTrue(np.all(adapter.frames[i] == value))
       np.testing.assert_allclose(state.numpy_inputs['tfm'][i], scale @ original_transforms[key], rtol=1e-6)
       np.testing.assert_array_equal(transforms[key], original_transforms[key])
+    np.testing.assert_allclose(state.numpy_inputs['light_tfm'][0], scale @ original_transforms['light'], rtol=1e-6)
+    np.testing.assert_array_equal(transforms['light'], original_transforms['light'])
 
   @parameterized.expand([
     (True, 'tici', True),
