@@ -8,7 +8,7 @@ import numpy as np
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.modeld_v2.blendful import Blendful
+from openpilot.sunnypilot.modeld_v2.blendful import Blendful, MIN_SPEED
 from openpilot.sunnypilot.modeld_v2.constants import ModelConstants
 
 X = np.array(ModelConstants.X_IDXS)
@@ -104,9 +104,11 @@ class TestBlendful(OpenpilotTestCase):
     assert self.bf.curvature == 0.0 and self.bf.trust == 0.0
 
   def test_fades_below_min_speed(self):
-    drive(self.bf, 5.0, v=10.0, center=0.5)
+    drive(self.bf, 5.0, v=MIN_SPEED, center=0.5)
+    assert self.bf.trust > 0.9
     start = self.bf.curvature
-    out = np.array([self.bf.update(frame(center=0.5), 4.0, True, 0.0) for _ in range(100)])
+    assert start != 0.0
+    out = np.array([self.bf.update(frame(center=0.5), MIN_SPEED - 1.0, True, 0.0) for _ in range(100)])
     assert self.bf.trust == 0.0
     assert abs(out[0]) < abs(start)
     assert abs(out[-1]) < 1e-6
