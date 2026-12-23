@@ -14,7 +14,6 @@ from openpilot.sunnypilot.modeld_v2.frame_fusion import host_shapes, pack_layout
 from openpilot.sunnypilot.modeld_v2.helpers import load_model
 from openpilot.sunnypilot.modeld_v2.compile_modeld import (POLICY_INPUTS, derive_frame_skip,
                                                            make_split_input_queues, make_supercombo_input_queues)
-from openpilot.sunnypilot.modeld_v2.frame_resize import FrameResize, TARGET_SIZE
 from openpilot.sunnypilot.modeld_v2.stock_dependencies import make_input_queues as stock_make_input_queues, nv12_copy_size
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from tinygrad.tensor import Tensor
@@ -25,14 +24,12 @@ class BaseModelAdapter:
   numpy_inputs: dict[str, np.ndarray]
   _vision_input_names: list[str]
 
-  def __init__(self, jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False, resize_frames=False):
+  def __init__(self, jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False):
     self.jits = jits
     self.DEV = model_device
     self.QUEUE_DEV = queue_device
     self.WARP_DEV = warp_device
     self.chestnut = chestnut
-    self.resize_frames = resize_frames
-    self.frame_resize: FrameResize | None = None
     self.cam_w = cam_w
     self.cam_h = cam_h
     self._combined_model_type = 'supercombo'
@@ -52,10 +49,7 @@ class BaseModelAdapter:
     self.frame_buf_params = dict.fromkeys(getattr(self, '_vision_input_names', ['img', 'big_img']), self.nv12_info)
 
   def get_dummy_inputs(self):
-    if self.frame_resize is not None:
-      dummy_size = self.nv12_info[3]
-    else:
-      dummy_size = getattr(self, 'warp_frame_size', self.frame_copy_size if self.is_native else self.frame_buf_params[self._road_key][3])
+    dummy_size = getattr(self, 'warp_frame_size', self.frame_copy_size if self.is_native else self.frame_buf_params[self._road_key][3])
     dummy_frames = {k: np.zeros(dummy_size, dtype=np.uint8) for k in self._vision_input_names}
     transforms = {k: np.eye(3, dtype=np.float32) for k in [self._road_key, self._wide_key] if k}
     dummy_inputs = {k: np.zeros(v.shape, dtype=v.dtype) for k, v in self.numpy_inputs.items() if k not in ['tfm', 'big_tfm', 'prev_feat']}
@@ -88,19 +82,12 @@ class LegacyModelAdapter(BaseModelAdapter):
       self.vision_output_slices = model_metadata['output_slices']
       self._vision_input_names = [key for key in self.input_shapes if 'img' in key]
       self.frame_skip = derive_frame_skip({}, self.input_shapes)
-      model_camera_size = (self.cam_w, self.cam_h)
-      if self.chestnut and self.resize_frames and 'run_policy' not in self.jits:
-        if TARGET_SIZE not in self.jits:
-          raise RuntimeError("Comma 3X unified AMD model requires a compiled 1344x760 model entry")
-        self.frame_resize = FrameResize()
-        model_camera_size = TARGET_SIZE
-        self.frame_copy_size = self.frame_resize.target_copy_size
       if self.chestnut:
         self.input_queues, self.numpy_inputs, self.frame_slots = stock_make_input_queues(
           self.input_shapes, self.frame_skip, device=self.QUEUE_DEV, frame_copy_size=self.frame_copy_size)
       else:
         self.input_queues, self.numpy_inputs = make_supercombo_input_queues(self.input_shapes, self.frame_skip, device=self.QUEUE_DEV)
-      self.run_policy = self.jits['run_policy'] if 'run_policy' in self.jits else self.jits[model_camera_size]
+      self.run_policy = self.jits['run_policy'] if 'run_policy' in self.jits else self.jits[(self.cam_w, self.cam_h)]
     else:
       self.run_policy = self.jits['run_policy']
       vision_metadata = metadata['vision']
@@ -131,10 +118,7 @@ class LegacyModelAdapter(BaseModelAdapter):
       for key in self._vision_input_names:
         if key in bufs:
           data = bufs[key].data if hasattr(bufs[key], 'data') else bufs[key]
-          if self.frame_resize is not None:
-            self.frame_resize.resize(data, self.frame_slots[key])
-          else:
-            np.copyto(self.frame_slots[key], np.frombuffer(data, dtype=np.uint8, count=self.frame_copy_size))
+          np.copyto(self.frame_slots[key], np.frombuffer(data, dtype=np.uint8, count=self.frame_copy_size))
     else:
       for key in bufs.keys():
         data = bufs[key].data if hasattr(bufs[key], 'data') else bufs[key]
@@ -177,11 +161,7 @@ class NativeTinygradAdapter(BaseModelAdapter):
     self._vision_input_names = ['img', 'big_img']
     self.vision_output_slices = pickle.loads(codecs.decode(self.jits['metadata']['metadata']['output_slices'].encode(), 'base64'))
 
-    if self.chestnut and self.resize_frames:
-      self.frame_resize = FrameResize()
-      self.warp_frame_size = self.frame_resize.target_copy_size
-    else:
-      self.warp_frame_size = self.frame_copy_size
+    self.warp_frame_size = self.frame_copy_size
     self._init_common()
     self.run_model = self.jits['run']
     self.split = [name for name in SPLIT_FRAMES if name in self.run_model.input_names]
@@ -205,10 +185,7 @@ class NativeTinygradAdapter(BaseModelAdapter):
         continue
       if not self.split:
         data = bufs[key].data if hasattr(bufs[key], 'data') else bufs[key]
-        if self.frame_resize is not None:
-          self.frame_resize.resize(data, self.frames[i])
-        else:
-          np.copyto(self.frames[i], np.frombuffer(data, dtype=np.uint8, count=self.warp_frame_size))
+        np.copyto(self.frames[i], np.frombuffer(data, dtype=np.uint8, count=self.warp_frame_size))
       elif (name := ('frame', 'big_frame')[i]) in self.split:
         if isinstance(bufs[key], np.ndarray):  # cached memory: the GPU would read stale lines in place
           self.frame_inputs[name] = Tensor(np.ascontiguousarray(bufs[key][:self.warp_frame_size]), device=self.model_device).realize()
@@ -232,6 +209,8 @@ class NativeTinygradAdapter(BaseModelAdapter):
     return self.outputs['outputs']
 
 
-def get_model_adapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False, resize_frames=False):
-  adapter = NativeTinygradAdapter if 'input_specs' in jits else LegacyModelAdapter
-  return adapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=chestnut, resize_frames=resize_frames)
+def get_model_adapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False):
+  if 'input_specs' in jits:
+    return NativeTinygradAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=chestnut)
+  else:
+    return LegacyModelAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=chestnut)
