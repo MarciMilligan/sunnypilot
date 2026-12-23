@@ -291,7 +291,6 @@ SConscript([
   'openpilot/selfdrive/locationd/SConscript',
   'openpilot/selfdrive/modeld/SConscript',
   'openpilot/selfdrive/ui/SConscript',
-  'openpilot/sunnypilot/modeld_v2/SConscript',
 ])
 
 # Build desktop-only tools
